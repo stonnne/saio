@@ -125,6 +125,7 @@ def cmd_attach_pdf(args: argparse.Namespace, cfg) -> None:
             existing_md,
             parser_order=fallback_order,
             auto_detect=fallback_auto_detect,
+            **({"cfg": cfg} if "deepseek-ocr" in fallback_order else {}),
         )
         if not ok:
             _ui(f"Preferred parser failed: {fallback_err}")
@@ -191,6 +192,7 @@ def cmd_attach_pdf(args: argparse.Namespace, cfg) -> None:
             existing_md,
             parser_order=fallback_order,
             auto_detect=fallback_auto_detect,
+            **({"cfg": cfg} if "deepseek-ocr" in fallback_order else {}),
         )
         if not ok:
             _ui(f"Fallback parsing failed: {fallback_err}")

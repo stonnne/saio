@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -86,3 +87,33 @@ def atomic_write_text(path: Path, content: str) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def replace_files_with_rollback(replacements: list[tuple[Path, Path]], *, backup_dir: Path) -> None:
+    """Publish staged files in order, restoring prior files on a replace error.
+
+    Sources, destinations and the caller-owned backup directory must be on the
+    same filesystem. Destination parents must already exist. This handles
+    in-process failures; it is not a crash-recovery journal or a writer lock.
+    """
+    backup_dir.mkdir()
+    backups: dict[Path, Path] = {}
+    for index, (source, target) in enumerate(replacements):
+        if target.exists():
+            backup = backup_dir / str(index)
+            shutil.copy2(target, backup)
+            source.chmod(target.stat().st_mode & 0o777)
+            backups[target] = backup
+
+    replaced: list[Path] = []
+    try:
+        for source, target in replacements:
+            source.replace(target)
+            replaced.append(target)
+    except BaseException:
+        for target in reversed(replaced):
+            if target in backups:
+                backups[target].replace(target)
+            else:
+                target.unlink(missing_ok=True)
+        raise

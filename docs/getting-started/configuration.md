@@ -99,13 +99,19 @@ Alternatively, keep `pdf_preferred_parser: mineru` and explicitly include
 HTTPS DeepSeek host. Other providers' fallback environment keys are not reused.
 Keep secrets in `config.local.yaml` or environment variables.
 
-The existing `pipeline` conversion step (named `mineru` for compatibility) and
-batch PDF conversion honor this selection. OCR preserves page comments, HTML
-tables, formula text, locally cropped figures and a `*_deepseek_ocr.json`
+The existing `pipeline` conversion step (named `mineru` for compatibility),
+batch PDF conversion, `attach-pdf` and `attach-asset` honor this selection.
+OCR preserves page comments, HTML tables, formula text, locally cropped figures
+and a `*_deepseek_ocr.json`
 sidecar containing the source hash and unmodified per-chunk responses. Normal
-inbox ingest moves that sidecar alongside the paper. Every page must have a
-complete result before Markdown is published. Figure detection and reading
-order still require review; this is not a guarantee of scientific accuracy.
+inbox ingest moves that sidecar alongside the paper, including for long or
+non-ASCII filenames. `attach-asset` keeps its own OCR sidecar and merges figures
+into the paper's images directory. Every page must have a complete result before
+Markdown is published. Output files are staged first; a replacement error rolls
+back changes to existing Markdown, OCR evidence and figure files. This rollback
+handles in-process errors, not recovery after a process kill or power loss.
+Figure detection and reading order still require review; this is not a guarantee
+of scientific accuracy.
 
 Requests split at the configured page count (at most 1,000) and 100 MiB.
 In-process OCR concurrency is capped at 15; other processes share the upstream

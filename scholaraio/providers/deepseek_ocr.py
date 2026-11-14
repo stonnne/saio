@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 import requests
 
-from scholaraio.core.fileio import atomic_write_text
+from scholaraio.core.fileio import atomic_write_text, replace_files_with_rollback
 
 if TYPE_CHECKING:
     from scholaraio.core.config import Config
@@ -163,7 +163,8 @@ def convert_pdf(pdf_path: Path, md_path: Path, cfg: Config) -> tuple[bool, str |
     key = cfg.resolved_deepseek_ocr_api_key()
     if not key:
         return False, "Set ingest.deepseek_ocr_api_key or DEEPSEEK_API_KEY for deepseek-ocr."
-    stem = _safe_pdf_artifact_stem(md_path)
+    # Ingest asset discovery hashes a PDF filename, including its extension.
+    stem = _safe_pdf_artifact_stem(md_path.with_suffix(".pdf"))
     image_name = "images" if md_path.name == "paper.md" else f"{stem}_images"
     raw_path = md_path.parent / f"{stem}_deepseek_ocr.json"
     failure_path = md_path.parent / f"{stem}_deepseek_ocr.failed.json" if md_path.exists() else raw_path
@@ -219,14 +220,18 @@ def convert_pdf(pdf_path: Path, md_path: Path, cfg: Config) -> tuple[bool, str |
                             parts.append(prefix + text)
             if not any(p.strip() and not p.startswith("<!-- page:") for p in parts):
                 raise DeepSeekOCRError("OCR produced no document content.")
-            # Assets first, Markdown last: an interrupted conversion is never a
-            # complete-looking paper.md. Never delete unrelated existing images.
+            # Stage all writes before replacing any published file. Markdown is
+            # promoted last; publication errors restore prior evidence and crops.
+            staged_raw = staging / raw_path.name
+            staged_md = staging / md_path.name
+            atomic_write_text(staged_raw, json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
+            atomic_write_text(staged_md, "\n\n".join(parts).rstrip() + "\n")
             target = md_path.parent / image_name
-            for asset in images.iterdir():
+            replacements = [(asset, target / asset.name) for asset in sorted(images.iterdir())]
+            if replacements:
                 target.mkdir(exist_ok=True)
-                asset.replace(target / asset.name)
-            atomic_write_text(raw_path, json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
-            atomic_write_text(md_path, "\n\n".join(parts).rstrip() + "\n")
+            replacements.extend([(staged_raw, raw_path), (staged_md, md_path)])
+            replace_files_with_rollback(replacements, backup_dir=staging / "previous")
         return True, None
     except (DeepSeekOCRError, requests.RequestException, ValueError, OSError) as exc:
         # Failed replacements must not overwrite evidence for an existing paper.

@@ -20,6 +20,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from scholaraio.core.fileio import atomic_write_text, replace_files_with_rollback
+
 # MinerU emits assets into one of these directories next to the Markdown file.
 _IMAGE_DIR_CANDIDATES = ("images", "{stem}_images", "{stem}_mineru_images")
 
@@ -64,10 +66,13 @@ def sanitize_asset_name(raw: str) -> str:
 
 def find_mineru_images_dir(md_path: Path) -> Path | None:
     """Locate the image directory MinerU produced beside ``md_path``."""
-    for pattern in _IMAGE_DIR_CANDIDATES:
-        candidate = md_path.parent / pattern.format(stem=md_path.stem)
-        if candidate.is_dir() and any(candidate.iterdir()):
-            return candidate
+    from scholaraio.providers.mineru import _safe_pdf_artifact_stem
+
+    for stem in dict.fromkeys([_safe_pdf_artifact_stem(md_path.with_suffix(".pdf")), md_path.stem]):
+        for pattern in _IMAGE_DIR_CANDIDATES:
+            candidate = md_path.parent / pattern.format(stem=stem)
+            if candidate.is_dir() and any(candidate.iterdir()):
+                return candidate
     return None
 
 
@@ -141,6 +146,10 @@ def _convert_asset_pdf(pdf_path: Path, out_dir: Path, cfg):
         convert_pdf_cloud,
         validate_pdf_for_mineru,
     )
+    from scholaraio.providers.pdf_fallback import prefers_fallback_parser
+
+    if prefers_fallback_parser(getattr(cfg.ingest, "pdf_preferred_parser", "mineru")):
+        return None
 
     mineru_opts = ConvertOptions(
         api_url=cfg.ingest.mineru_endpoint,
@@ -196,7 +205,11 @@ def _convert_asset_pdf(pdf_path: Path, out_dir: Path, cfg):
 
 
 def cmd_attach_asset(args: argparse.Namespace, cfg) -> None:
-    from scholaraio.providers.pdf_fallback import convert_pdf_with_fallback, preferred_parser_order
+    from scholaraio.providers.pdf_fallback import (
+        convert_pdf_with_fallback,
+        preferred_parser_order,
+        prefers_fallback_parser,
+    )
 
     paper_d = _resolve_paper(args.paper_id, cfg)
     src_path = Path(args.asset_path)
@@ -248,34 +261,50 @@ def cmd_attach_asset(args: argparse.Namespace, cfg) -> None:
 
     # Convert in a scratch directory so MinerU artifacts never collide with the
     # paper's own paper.md assets.
-    with tempfile.TemporaryDirectory(prefix="scholaraio-asset-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="scholaraio-asset-", dir=paper_d) as tmp:
         tmp_dir = Path(tmp)
         result = _convert_asset_pdf(dest_pdf, tmp_dir, cfg)
 
+        ocr_evidence = None
         md_path = result.md_path if result is not None and result.success else None
         if md_path is None or not md_path.exists():
             err = result.error if result is not None else "MinerU unavailable"
-            _ui(f"MinerU conversion failed; trying fallback: {err}")
+            if prefers_fallback_parser(getattr(cfg.ingest, "pdf_preferred_parser", "mineru")):
+                _ui("Using configured preferred parser chain")
+            else:
+                _ui(f"MinerU conversion failed; trying fallback: {err}")
             fallback_md = tmp_dir / f"{asset_name}.md"
+            fallback_order = preferred_parser_order(
+                getattr(cfg.ingest, "pdf_preferred_parser", "mineru"),
+                getattr(cfg.ingest, "pdf_fallback_order", None),
+                auto_detect=getattr(cfg.ingest, "pdf_fallback_auto_detect", True),
+            )
             ok, parser_name, fallback_err = convert_pdf_with_fallback(
                 dest_pdf,
                 fallback_md,
-                parser_order=preferred_parser_order(
-                    getattr(cfg.ingest, "pdf_preferred_parser", "mineru"),
-                    getattr(cfg.ingest, "pdf_fallback_order", None),
-                    auto_detect=getattr(cfg.ingest, "pdf_fallback_auto_detect", True),
-                ),
+                parser_order=fallback_order,
                 auto_detect=getattr(cfg.ingest, "pdf_fallback_auto_detect", True),
+                **({"cfg": cfg} if "deepseek-ocr" in fallback_order else {}),
             )
             if not ok:
                 _ui(f"Fallback parsing failed: {fallback_err}")
                 sys.exit(1)
             _ui(f"Fell back to {parser_name}")
             md_path = fallback_md
+            if parser_name == "deepseek-ocr":
+                from scholaraio.providers.mineru import _safe_pdf_artifact_stem
+
+                stem = _safe_pdf_artifact_stem(fallback_md.with_suffix(".pdf"))
+                ocr_evidence = tmp_dir / f"{stem}_deepseek_ocr.json"
 
         mapping = merge_asset_images(find_mineru_images_dir(md_path), images_dir)
         md = rewrite_image_refs(md_path.read_text(encoding="utf-8"), mapping)
-        out_md.write_text(md, encoding="utf-8")
+        atomic_write_text(md_path, md)
+        outputs = []
+        if ocr_evidence is not None:
+            outputs.append((ocr_evidence, paper_d / ocr_evidence.name))
+        outputs.append((md_path, out_md))
+        replace_files_with_rollback(outputs, backup_dir=tmp_dir / "previous")
 
     unresolved = unresolved_image_refs(md, paper_d)
     _ui(f"Generated {paper_d.name}/{out_md.name} ({len(md):,} chars)")
