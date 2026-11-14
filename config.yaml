@@ -23,6 +23,8 @@ llm:
   timeout_toc: 120 # enrich-toc timeout enrich-toc 超时
   timeout_clean: 90 # validate_and_clean timeout 结论清洗超时
   concurrency: 32 # Max concurrent LLM calls for enrich (toc/l3) enrich 并发数
+  thinking: auto # DeepSeek only: auto | enabled | disabled; auto preserves provider defaults
+  reasoning_effort: auto # DeepSeek only: auto | low | high | max
 
 # --- Backend presets 后端预设示例 ---
 # DeepSeek (default 默认):
@@ -67,9 +69,13 @@ ingest:
   s2_api_key: null # Semantic Scholar API key → config.local.yaml or env S2_API_KEY
   mineru_batch_size: 20 # Cloud batch size per request (1-200, official limit) 云端每批文件数上限
   chunk_page_limit: 100 # Auto-split PDFs exceeding this page count 超长 PDF 自动切分页数阈值
-  pdf_preferred_parser: mineru # Preferred PDF parser: mineru | docling | pymupdf；默认优先 MinerU
+  pdf_preferred_parser: mineru # mineru | docling | pymupdf | deepseek-ocr; cloud OCR is explicit opt-in
   pdf_fallback_order: [auto] # 完全自定义降级链；可写 [pymupdf] 或 [docling,pymupdf]，auto=自动检测本机可用解析器
   pdf_fallback_auto_detect: true # 是否启用自动检测（建议开启）
+  deepseek_ocr_purpose: rich_layout_recognition # Or text_recognition; preserve raw page evidence
+  deepseek_ocr_chunk_pages: 50 # At most 1000; large chunks also split at 100 MiB
+  deepseek_ocr_timeout: 210 # Read timeout in seconds; timed-out jobs may still be billed
+  # deepseek_ocr_api_key: set in config.local.yaml, or use DEEPSEEK_API_KEY
 
 # Semantic embeddings 语义向量
 embed:

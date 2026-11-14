@@ -10,13 +10,20 @@ description: Use when the user wants to process new papers, patents, theses, doc
 
 | 格式 | 放入目录 | 处理方式 |
 |------|----------|----------|
-| `.pdf` | `data/spool/inbox/` 或 `data/spool/inbox-doc/` | MinerU 转 Markdown |
+| `.pdf` | `data/spool/inbox/` 或 `data/spool/inbox-doc/` | 按配置选择 PDF 解析器，默认 MinerU |
 | `.pdf` / `.md` | `data/spool/inbox-patent/` | 专利文献（按公开号去重） |
 | `.pdf` / `.md` | `data/spool/inbox-proceedings/` | 论文集准备流程（先生成 `proceeding.md` + `split_candidates.json`） |
 | `.docx` `.xlsx` `.pptx` | `data/spool/inbox-doc/` | MarkItDown 转 Markdown |
 | `.md` | 任意 inbox | 直接入库（跳过转换） |
 
 ## 执行逻辑
+
+PDF 解析器由 `ingest.pdf_preferred_parser` 选择；可选 `mineru`、`docling`、
+`pymupdf`、`deepseek-ocr`。DeepSeek OCR 是按页计费的显式云端选项，不会由
+`auto` 自动启用；需要 `scholaraio[pdf]` 及 DeepSeek 凭据。它保留逐页原始结果、
+位置与图片，截断页会导致转换失败。超时可能仍产生费用，不要盲目自动重试。
+配置及限制见 `docs/getting-started/configuration.md` 的 Optional DeepSeek PDF OCR。
+CLI 的转换步骤名仍是 `mineru`，选择其他解析器不需要更改 preset。
 
 1. 根据用户意图选择预设：
    - **入库新文档**（默认）：使用 `ingest` 预设（= mineru, extract, dedup, ingest, embed, index）

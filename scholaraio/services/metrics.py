@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import requests
 
@@ -54,6 +55,25 @@ class LLMResult:
     tokens_total: int = 0
     model: str = ""
     duration_s: float = 0.0
+    cache_hit_tokens: int = 0
+    cache_miss_tokens: int = 0
+    reasoning_tokens: int = 0
+    finish_reason: str = ""
+
+
+class LLMResponseError(RuntimeError):
+    """The provider returned an error, refusal or incomplete answer."""
+
+
+def _check_completion(data: dict, content: str | None, reason: str) -> None:
+    if data.get("error"):
+        raise LLMResponseError("LLM returned an error response; check provider status and request limits.")
+    if reason in {"length", "max_tokens", "MAX_TOKENS"}:
+        raise LLMResponseError("LLM output was truncated; reduce input or increase max_tokens before retrying.")
+    if reason and reason not in {"stop", "end_turn", "stop_sequence", "STOP"}:
+        raise LLMResponseError(f"LLM did not complete a text answer (finish_reason={reason}).")
+    if not isinstance(content, str) or not content.strip():
+        raise LLMResponseError("LLM returned no text answer.")
 
 
 # ============================================================================
@@ -438,6 +458,7 @@ def call_llm(
     status = "ok"
     tokens_in = tokens_out = tokens_total = 0
     model_name = llm_cfg.model
+    details: dict[str, Any] = {}
     try:
         if backend == "anthropic":
             content, tokens_in, tokens_out, tokens_total, model_name = _call_anthropic(
@@ -448,6 +469,7 @@ def call_llm(
                 json_mode=json_mode,
                 max_tokens=max_tokens,
                 timeout=_timeout,
+                details=details,
             )
         elif backend == "google":
             content, tokens_in, tokens_out, tokens_total, model_name = _call_google(
@@ -458,6 +480,7 @@ def call_llm(
                 json_mode=json_mode,
                 max_tokens=max_tokens,
                 timeout=_timeout,
+                details=details,
             )
         else:
             content, tokens_in, tokens_out, tokens_total, model_name = _call_openai_compat(
@@ -468,11 +491,16 @@ def call_llm(
                 json_mode=json_mode,
                 max_tokens=max_tokens,
                 timeout=_timeout,
+                details=details,
             )
     except Exception:
         status = "error"
         raise
     finally:
+        # Providers can report billable usage even when their answer is truncated.
+        tokens_in = details.get("tokens_in", tokens_in)
+        tokens_out = details.get("tokens_out", tokens_out)
+        tokens_total = details.get("tokens_total", tokens_total)
         duration = round(time.monotonic() - t0, 3)
         _log.debug(
             "LLM [%s] %d tokens (in=%d out=%d) %.1fs [%s]",
@@ -492,6 +520,7 @@ def call_llm(
                 tokens_out=tokens_out if tokens_out is not None else None,
                 model=model_name,
                 status=status,
+                detail=details or None,
             )
 
     return LLMResult(
@@ -501,6 +530,10 @@ def call_llm(
         tokens_total=tokens_total,
         model=model_name,
         duration_s=duration,
+        cache_hit_tokens=details.get("cache_hit_tokens", 0),
+        cache_miss_tokens=details.get("cache_miss_tokens", 0),
+        reasoning_tokens=details.get("reasoning_tokens", 0),
+        finish_reason=details.get("finish_reason", ""),
     )
 
 
@@ -513,6 +546,7 @@ def _call_openai_compat(
     json_mode: bool,
     max_tokens: int,
     timeout: int,
+    details: dict | None = None,
 ) -> tuple[str, int, int, int, str]:
     """OpenAI-compatible chat completions（默认 ``/v1``，智谱 ``/api/paas/v4``）。"""
     url = _resolve_openai_compat_chat_url(llm_cfg.base_url)
@@ -531,6 +565,12 @@ def _call_openai_compat(
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
 
+    if urlsplit(url).hostname == "api.deepseek.com":
+        if llm_cfg.thinking != "auto":
+            payload["thinking"] = {"type": llm_cfg.thinking}
+        if llm_cfg.reasoning_effort != "auto" and llm_cfg.thinking != "disabled":
+            payload["reasoning_effort"] = llm_cfg.reasoning_effort
+
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -539,15 +579,33 @@ def _call_openai_compat(
     resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
     resp.raise_for_status()
     data = resp.json()
+    usage = data.get("usage") or {}
+    tokens_in = usage.get("prompt_tokens") or 0
+    tokens_out = usage.get("completion_tokens") or 0
+    tokens_total = usage.get("total_tokens") or tokens_in + tokens_out
+    cached = (
+        usage.get("prompt_cache_hit_tokens", (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)) or 0
+    )
+    if details is not None:
+        details.update(
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            tokens_total=tokens_total,
+            cache_hit_tokens=cached,
+            cache_miss_tokens=usage.get("prompt_cache_miss_tokens", max(0, tokens_in - cached)),
+            reasoning_tokens=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0),
+        )
+    if data.get("error"):
+        _check_completion(data, None, "")
     try:
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as e:
         snippet = _json.dumps(data, ensure_ascii=False)[:300]
         raise ValueError(f"Unexpected API response structure: {e}\n{snippet}") from e
-    usage = data.get("usage") or {}
-    tokens_in = usage.get("prompt_tokens", 0)
-    tokens_out = usage.get("completion_tokens", 0)
-    tokens_total = usage.get("total_tokens", 0)
+    reason = data["choices"][0].get("finish_reason") or ""
+    if details is not None:
+        details["finish_reason"] = reason
+    _check_completion(data, content, reason)
     model_name = data.get("model", llm_cfg.model)
     return content, tokens_in, tokens_out, tokens_total, model_name
 
@@ -577,6 +635,7 @@ def _call_anthropic(
     json_mode: bool,
     max_tokens: int,
     timeout: int,
+    details: dict | None = None,
 ) -> tuple[str, int, int, int, str]:
     """Anthropic Messages API（/v1/messages）。"""
     url = llm_cfg.base_url.rstrip("/") + "/v1/messages"
@@ -606,6 +665,8 @@ def _call_anthropic(
     resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
     resp.raise_for_status()
     data = resp.json()
+    if data.get("error"):
+        _check_completion(data, None, "")
     # Concatenate all text blocks (Messages API can return multiple content blocks)
     try:
         blocks = data["content"]
@@ -620,6 +681,16 @@ def _call_anthropic(
     tokens_in = usage.get("input_tokens", 0)
     tokens_out = usage.get("output_tokens", 0)
     tokens_total = tokens_in + tokens_out
+    reason = data.get("stop_reason") or ""
+    if details is not None:
+        details.update(
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            tokens_total=tokens_total,
+            finish_reason=reason,
+            cache_hit_tokens=usage.get("cache_read_input_tokens", 0),
+        )
+    _check_completion(data, content, reason)
     model_name = data.get("model", llm_cfg.model)
     return content, tokens_in, tokens_out, tokens_total, model_name
 
@@ -633,6 +704,7 @@ def _call_google(
     json_mode: bool,
     max_tokens: int,
     timeout: int,
+    details: dict | None = None,
 ) -> tuple[str, int, int, int, str]:
     """Google Gemini API（/v1beta/models/...）。"""
     base = llm_cfg.base_url.rstrip("/")
@@ -662,6 +734,8 @@ def _call_google(
     resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
     resp.raise_for_status()
     data = resp.json()
+    if data.get("error"):
+        _check_completion(data, None, "")
     try:
         content = data["candidates"][0]["content"]["parts"][0]["text"]
     except (KeyError, IndexError, TypeError) as e:
@@ -671,5 +745,16 @@ def _call_google(
     tokens_in = usage.get("promptTokenCount", 0)
     tokens_out = usage.get("candidatesTokenCount", 0)
     tokens_total = usage.get("totalTokenCount", tokens_in + tokens_out)
+    reason = data["candidates"][0].get("finishReason") or ""
+    if details is not None:
+        details.update(
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            tokens_total=tokens_total,
+            finish_reason=reason,
+            cache_hit_tokens=usage.get("cachedContentTokenCount", 0),
+            reasoning_tokens=usage.get("thoughtsTokenCount", 0),
+        )
+    _check_completion(data, content, reason)
     model_name = llm_cfg.model
     return content, tokens_in, tokens_out, tokens_total, model_name

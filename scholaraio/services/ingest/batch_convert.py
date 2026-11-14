@@ -82,7 +82,8 @@ def batch_convert_pdfs(
         prefers_fallback_parser,
     )
 
-    use_local = check_server(cfg.ingest.mineru_endpoint)
+    prefer_fallback = prefers_fallback_parser(getattr(cfg.ingest, "pdf_preferred_parser", "mineru"))
+    use_local = False if prefer_fallback else check_server(cfg.ingest.mineru_endpoint)
     api_key = None
     fallback_auto_detect = getattr(cfg.ingest, "pdf_fallback_auto_detect", True)
     fallback_order = preferred_parser_order(
@@ -90,8 +91,7 @@ def batch_convert_pdfs(
         getattr(cfg.ingest, "pdf_fallback_order", None),
         auto_detect=fallback_auto_detect,
     )
-    prefer_fallback = prefers_fallback_parser(getattr(cfg.ingest, "pdf_preferred_parser", "mineru"))
-    if not use_local:
+    if not use_local and not prefer_fallback:
         api_key = cfg.resolved_mineru_api_key()
         if not api_key:
             _ui(
@@ -108,6 +108,7 @@ def batch_convert_pdfs(
             pdir / "paper.md",
             parser_order=fallback_order,
             auto_detect=fallback_auto_detect,
+            **({"cfg": cfg} if "deepseek-ocr" in fallback_order else {}),
         )
         if not ok:
             _ui(f"  {pdir.name}: fallback failed: {err}")

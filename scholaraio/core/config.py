@@ -28,6 +28,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -42,7 +43,7 @@ VALID_LOCAL_MINERU_BACKENDS = {
 }
 VALID_PDF_CLOUD_MODEL_VERSIONS = {"pipeline", "vlm"}
 VALID_MINERU_PARSE_METHODS = {"auto", "txt", "ocr"}
-VALID_PDF_PREFERRED_PARSERS = {"mineru", "docling", "pymupdf"}
+VALID_PDF_PREFERRED_PARSERS = {"mineru", "docling", "pymupdf", "deepseek-ocr"}
 VALID_BACKUP_MODES = {"default", "append", "append-verify"}
 VALID_BACKUP_SCOPES = {"data", "instance"}
 
@@ -134,6 +135,9 @@ class LLMConfig:
     timeout_toc: int = 120
     timeout_clean: int = 90
     concurrency: int = 32
+    # DeepSeek Chat Completions only; auto preserves the provider default.
+    thinking: str = "auto"
+    reasoning_effort: str = "auto"
 
 
 @dataclass
@@ -285,6 +289,10 @@ class IngestConfig:
     pdf_preferred_parser: str = "mineru"
     pdf_fallback_order: list[str] = field(default_factory=lambda: ["auto"])
     pdf_fallback_auto_detect: bool = True
+    deepseek_ocr_api_key: str = ""
+    deepseek_ocr_purpose: str = "rich_layout_recognition"
+    deepseek_ocr_timeout: int = 210
+    deepseek_ocr_chunk_pages: int = 50
 
 
 @dataclass
@@ -745,6 +753,18 @@ class Config:
             return self.zotero.library_id
         return os.environ.get("ZOTERO_LIBRARY_ID", "")
 
+    def resolved_deepseek_ocr_api_key(self) -> str:
+        """Resolve OCR credentials without forwarding another provider's key."""
+        if self.ingest.deepseek_ocr_api_key:
+            return self.ingest.deepseek_ocr_api_key
+        key = os.environ.get("DEEPSEEK_API_KEY", "")
+        if key:
+            return key
+        endpoint = urlsplit(self.llm.base_url)
+        if endpoint.scheme == "https" and endpoint.hostname == "api.deepseek.com":
+            return self.llm.api_key or os.environ.get("SCHOLARAIO_LLM_API_KEY", "")
+        return ""
+
     def resolved_mineru_api_key(self) -> str:
         """按优先级查找 MinerU token。
 
@@ -1006,6 +1026,15 @@ def _build_config(data: dict, root: Path) -> Config:
         timeout_toc=int(llm_data.get("timeout_toc", 120)),
         timeout_clean=int(llm_data.get("timeout_clean", 90)),
         concurrency=max(1, int(llm_data.get("concurrency", 32))),
+        thinking=_normalize_choice(
+            llm_data.get("thinking"), default="auto", valid={"auto", "enabled", "disabled"}, field_name="llm.thinking"
+        ),
+        reasoning_effort=_normalize_choice(
+            llm_data.get("reasoning_effort"),
+            default="auto",
+            valid={"auto", "low", "high", "max"},
+            field_name="llm.reasoning_effort",
+        ),
     )
 
     ingest = IngestConfig(
@@ -1065,6 +1094,26 @@ def _build_config(data: dict, root: Path) -> Config:
         ),
         pdf_fallback_order=_coerce_str_list(ingest_data.get("pdf_fallback_order"), default=["auto"]),
         pdf_fallback_auto_detect=_bool_or_default(ingest_data.get("pdf_fallback_auto_detect"), True),
+        deepseek_ocr_api_key=ingest_data.get("deepseek_ocr_api_key") or "",
+        deepseek_ocr_purpose=_normalize_choice(
+            ingest_data.get("deepseek_ocr_purpose"),
+            default="rich_layout_recognition",
+            valid={"text_recognition", "rich_layout_recognition"},
+            field_name="ingest.deepseek_ocr_purpose",
+        ),
+        deepseek_ocr_timeout=_normalize_positive_int(
+            ingest_data.get("deepseek_ocr_timeout"),
+            default=210,
+            field_name="ingest.deepseek_ocr_timeout",
+        ),
+        deepseek_ocr_chunk_pages=min(
+            1000,
+            _normalize_positive_int(
+                ingest_data.get("deepseek_ocr_chunk_pages"),
+                default=50,
+                field_name="ingest.deepseek_ocr_chunk_pages",
+            ),
+        ),
     )
 
     embed_data = data.get("embed", {}) or {}

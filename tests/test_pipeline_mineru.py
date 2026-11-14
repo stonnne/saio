@@ -1,12 +1,58 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
+
+import pytest
 
 from scholaraio.core.config import Config
 from scholaraio.providers.mineru import ConvertResult, PDFValidationResult
 from scholaraio.services.ingest.pipeline import InboxCtx, StepResult, _process_inbox, batch_convert_pdfs, step_mineru
 from scholaraio.services.ingest_metadata._models import PaperMetadata
+
+
+@pytest.mark.parametrize("preferred", ["deepseek-ocr", "mineru"])
+def test_deepseek_inbox_route_and_evidence_survive_ingest(tmp_path, monkeypatch, preferred):
+    from scholaraio.providers import deepseek_ocr, mineru
+    from scholaraio.services.ingest import pipeline
+    from scholaraio.stores.papers import iter_paper_dirs
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "sample.pdf").write_bytes(b"%PDF-1.4\n")
+    cfg = Config()
+    cfg._root = tmp_path
+    cfg.ingest.pdf_preferred_parser = preferred
+    cfg.ingest.pdf_fallback_order = ["deepseek-ocr"]
+    monkeypatch.setattr(cfg, "resolved_mineru_api_key", lambda: "")
+    monkeypatch.setattr(mineru, "check_server", lambda *a: False)
+
+    def convert(pdf, md, config):
+        assert config is cfg
+        images = md.parent / "sample_images"
+        images.mkdir()
+        (images / "figure.png").write_bytes(b"png")
+        md.write_text("<!-- page: 1 -->\n\n![Figure](sample_images/figure.png)\n")
+        (md.parent / "sample_deepseek_ocr.json").write_text(json.dumps({"page_count": 1}))
+        return True, None
+
+    def extract(ctx):
+        ctx.meta = PaperMetadata(title="OCR evidence", first_author_lastname="Test", year=2026, doi="10.1000/ocr")
+        return StepResult.OK
+
+    monkeypatch.setattr(deepseek_ocr, "convert_pdf", convert)
+    monkeypatch.setattr(pipeline.STEPS["extract"], "fn", extract)
+    papers = tmp_path / "papers"
+    _process_inbox(
+        inbox, papers, tmp_path / "pending", {}, ["mineru", "extract", "ingest"], cfg, {"no_api": True}, False, []
+    )
+    records = list(iter_paper_dirs(papers))
+    assert len(records) == 1
+    paper = records[0]
+    assert (paper / "images" / "figure.png").exists()
+    assert "images/figure.png" in (paper / "paper.md").read_text()
+    assert json.loads((paper / "deepseek_ocr.json").read_text())["page_count"] == 1
 
 
 def _allow_pdf_validation(monkeypatch):

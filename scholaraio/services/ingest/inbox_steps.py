@@ -128,6 +128,7 @@ def step_mineru(ctx: InboxCtx) -> StepResult:
             md_path,
             parser_order=fallback_order,
             auto_detect=fallback_auto_detect,
+            **({"cfg": ctx.cfg} if "deepseek-ocr" in fallback_order else {}),
         )
         if not ok:
             _log_error("preferred parser chain failed: %s", err)
@@ -148,6 +149,7 @@ def step_mineru(ctx: InboxCtx) -> StepResult:
                 md_path,
                 parser_order=fallback_order,
                 auto_detect=fallback_auto_detect,
+                **({"cfg": ctx.cfg} if "deepseek-ocr" in fallback_order else {}),
             )
             if not ok:
                 _log_error("fallback parsers failed: %s", fallback_err)
@@ -226,6 +228,7 @@ def step_mineru(ctx: InboxCtx) -> StepResult:
             md_path,
             parser_order=fallback_order,
             auto_detect=fallback_auto_detect,
+            **({"cfg": ctx.cfg} if "deepseek-ocr" in fallback_order else {}),
         )
         if not ok:
             _log_error("fallback parsers failed: %s", fallback_err)

@@ -6,6 +6,10 @@ import subprocess
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scholaraio.core.config import Config
 
 _log = logging.getLogger("scholaraio.ingest.pdf_fallback")
 
@@ -16,6 +20,7 @@ def convert_pdf_with_fallback(
     parser_order: Iterable[str] | None = None,
     *,
     auto_detect: bool = True,
+    cfg: Config | None = None,
 ) -> tuple[bool, str | None, str | None]:
     """在 MinerU 不可用时，尝试替代 PDF 解析器。
 
@@ -44,6 +49,13 @@ def convert_pdf_with_fallback(
                 ok, err = _run_docling(pdf_path, md_path)
             elif parser == "pymupdf":
                 ok, err = run_pymupdf(pdf_path, md_path)
+            elif parser == "deepseek-ocr":
+                from scholaraio.providers.deepseek_ocr import convert_pdf
+
+                if cfg is None:
+                    ok, err = False, "deepseek-ocr requires an explicit ScholarAIO Config."
+                else:
+                    ok, err = convert_pdf(pdf_path, md_path, cfg)
             else:
                 ok, err = False, f"未知解析器: {parser}"
         except Exception as exc:
@@ -104,7 +116,7 @@ def preferred_parser_order(
 def prefers_fallback_parser(preferred_parser: str | None) -> bool:
     """Return True when the configured preferred parser should bypass MinerU."""
     preferred = str(preferred_parser or "").lower().strip()
-    return preferred in {"docling", "pymupdf"}
+    return preferred in {"docling", "pymupdf", "deepseek-ocr"}
 
 
 def detect_available_parsers() -> list[str]:

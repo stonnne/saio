@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import shutil
-import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -119,8 +118,10 @@ def process_inbox(
                 _logger().debug("local MinerU unreachable, will use MinerU cloud CLI")
                 use_cloud_batch = True
             else:
-                _logger().error("MinerU unreachable (local: %s, no MinerU token)", cfg.ingest.mineru_endpoint)
-                sys.exit(1)
+                _logger().warning(
+                    "MinerU unreachable (local: %s, no MinerU token); trying configured fallback parsers",
+                    cfg.ingest.mineru_endpoint,
+                )
 
     extra_info = []
     if md_only_count:

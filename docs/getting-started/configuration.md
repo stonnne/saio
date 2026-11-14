@@ -58,6 +58,66 @@ ingest:
   # Other options: auto, regex, llm
 ```
 
+### DeepSeek Thinking and Usage
+
+For the official DeepSeek endpoint with `llm.backend: openai-compat`, configure
+thinking explicitly when a workflow needs predictable reasoning behavior:
+
+```yaml
+llm:
+  thinking: auto           # auto | enabled | disabled
+  reasoning_effort: auto   # auto | low | high | max
+```
+
+`auto` omits the parameter and preserves the provider's default. These options
+are not sent to other OpenAI-compatible providers. Compare `disabled` with
+`enabled` on your extraction corpus before choosing a default. The application
+records cache-hit/miss tokens, reasoning tokens when reported, and finish
+reason in the existing metrics event `detail`; no database migration is needed.
+Truncated, refused or empty answers fail instead of being accepted as complete
+text. Usage returned with a truncated answer is still recorded.
+
+### Optional DeepSeek PDF OCR
+
+DeepSeek OCR is an explicitly selected cloud PDF parser. `auto` detection never
+enables it. It uses the standalone OCR API, not the remotely stored Files API.
+Install `scholaraio[pdf]` for PDF splitting and local figure cropping, then set:
+
+```yaml
+ingest:
+  pdf_preferred_parser: deepseek-ocr
+  pdf_fallback_order: [pymupdf]  # optional; this fallback cannot OCR scanned pages
+  deepseek_ocr_purpose: rich_layout_recognition # or text_recognition
+  deepseek_ocr_chunk_pages: 50
+  deepseek_ocr_timeout: 210
+```
+
+Alternatively, keep `pdf_preferred_parser: mineru` and explicitly include
+`deepseek-ocr` in `pdf_fallback_order`. Credential lookup is
+`ingest.deepseek_ocr_api_key` → `DEEPSEEK_API_KEY` → an explicitly configured
+`llm.api_key` or `SCHOLARAIO_LLM_API_KEY` when the LLM endpoint is the official
+HTTPS DeepSeek host. Other providers' fallback environment keys are not reused.
+Keep secrets in `config.local.yaml` or environment variables.
+
+The existing `pipeline` conversion step (named `mineru` for compatibility) and
+batch PDF conversion honor this selection. OCR preserves page comments, HTML
+tables, formula text, locally cropped figures and a `*_deepseek_ocr.json`
+sidecar containing the source hash and unmodified per-chunk responses. Normal
+inbox ingest moves that sidecar alongside the paper. Every page must have a
+complete result before Markdown is published. Figure detection and reading
+order still require review; this is not a guarantee of scientific accuracy.
+
+Requests split at the configured page count (at most 1,000) and 100 MiB.
+In-process OCR concurrency is capped at 15; other processes share the upstream
+account quota. Timeouts are not automatically retried because a disconnected
+job can still complete and be billed. Use smaller chunks and retry explicitly.
+`setup check` reports OCR credentials and PyMuPDF when OCR is selected. Page
+usage is recorded as `api / deepseek.ocr` events separately from LLM tokens.
+
+Service limits and billing: [DeepSeek OCR documentation](https://api-docs.deepseek.com/guides/ocr/).
+The parser remains optional and the default remains MinerU until a representative
+corpus demonstrates that changing it improves the user's workflow.
+
 ### Embedding Source
 
 ```yaml

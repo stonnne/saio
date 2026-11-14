@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import suppress
 
 import pytest
 
 from scholaraio.core.config import LLMConfig
 from scholaraio.services.metrics import (
+    LLMResponseError,
     LLMResult,
     MetricsStore,
     TimerResult,
@@ -19,6 +21,54 @@ from scholaraio.services.metrics import (
     timed,
     timer,
 )
+
+
+@pytest.mark.parametrize("reason", ["stop", "length", "content_filter"])
+def test_deepseek_controls_cache_and_incomplete_usage(tmp_path, monkeypatch, reason):
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "choices": [{"message": {"content": '{"a":1}'}, "finish_reason": reason}],
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 20,
+                    "total_tokens": 120,
+                    "prompt_cache_hit_tokens": 80,
+                    "prompt_cache_miss_tokens": 20,
+                    "completion_tokens_details": {"reasoning_tokens": 10},
+                },
+            }
+
+    def post(*args, **kwargs):
+        captured.update(kwargs["json"])
+        return Response()
+
+    monkeypatch.setattr("scholaraio.services.metrics.requests.post", post)
+    store = init(tmp_path / "metrics.db", "test")
+    cfg = LLMConfig(api_key="test", thinking="enabled", reasoning_effort="low")
+    if reason == "stop":
+        result = call_llm("test", cfg)
+        assert result.cache_hit_tokens == 80 and result.cache_miss_tokens == 20
+        assert result.reasoning_tokens == 10 and result.finish_reason == "stop"
+    else:
+        with pytest.raises(LLMResponseError):
+            call_llm("test", cfg)
+    assert captured["thinking"] == {"type": "enabled"}
+    assert captured["reasoning_effort"] == "low"
+    event = store.query()[0]
+    assert event["tokens_in"] == 100 and event["tokens_out"] == 20
+    assert event["status"] == ("ok" if reason == "stop" else "error")
+    assert json.loads(event["detail"])["cache_hit_tokens"] == 80
+    cfg.base_url = "https://api.openai.com"
+    captured.clear()
+    with suppress(LLMResponseError):
+        call_llm("test", cfg)
+    assert "thinking" not in captured and "reasoning_effort" not in captured
 
 
 @pytest.fixture()

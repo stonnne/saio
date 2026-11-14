@@ -497,6 +497,20 @@ def run_check(cfg: Config | None = None, lang: Lang = "zh") -> list[CheckResult]
     results.append(CheckResult(t("mineru", lang), mineru_status.ok, mineru_status.detail))
     docling_ok, docling_detail = _check_docling(lang)
     results.append(CheckResult(t("docling", lang), docling_ok, docling_detail))
+    if cfg.ingest.pdf_preferred_parser == "deepseek-ocr" or "deepseek-ocr" in cfg.ingest.pdf_fallback_order:
+        import importlib.util
+
+        ocr_key = bool(cfg.resolved_deepseek_ocr_api_key())
+        ocr_pdf = importlib.util.find_spec("fitz") is not None
+        results.append(
+            CheckResult(
+                "DeepSeek OCR",
+                ocr_key and ocr_pdf,
+                f"key={'configured' if ocr_key else 'missing'}; "
+                f"PyMuPDF={'installed' if ocr_pdf else 'missing (install scholaraio[pdf])'}; "
+                "cloud OCR selected explicitly; charged per page",
+            )
+        )
     hf_ok, hf_detail = _check_huggingface(lang)
     results.append(CheckResult(t("huggingface", lang), hf_ok, hf_detail))
     parser_name, reason = recommend_pdf_parser(mineru_status.recommendable, hf_ok, lang)
