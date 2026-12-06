@@ -188,6 +188,9 @@ def cmd_repair(args: argparse.Namespace, cfg) -> None:
 
         cli_type = normalize_paper_type(args.paper_type)
         meta.paper_type = cli_type
+    cli_journal = (getattr(args, "journal", "") or "").strip()
+    if cli_journal:
+        meta.journal = cli_journal
     if args.year is not None:
         meta.year = args.year
     meta.source_file = meta.source_file or md_path.name
@@ -223,6 +226,9 @@ def cmd_repair(args: argparse.Namespace, cfg) -> None:
         pre_enrich_citation_s2 = meta.citation_count_s2
         pre_enrich_citation_openalex = meta.citation_count_openalex
         pre_enrich_api_sources = list(meta.api_sources)
+        # enrich_metadata appends each source that answers; start from an empty list so a
+        # repeated repair does not record the same source twice (as refetch_metadata does).
+        meta.api_sources = []
 
         meta = enrich_metadata(meta)
 
@@ -269,6 +275,9 @@ def cmd_repair(args: argparse.Namespace, cfg) -> None:
     if cli_type:
         # An explicit --type is the user's call and wins over what the APIs report.
         meta.paper_type = cli_type
+    if cli_journal:
+        # Likewise an explicit --journal.
+        meta.journal = cli_journal
 
     _ui(f"  Result: {meta.first_author_lastname} ({meta.year}) {meta.title[:60]}")
     if meta.doi:

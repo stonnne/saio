@@ -366,6 +366,7 @@ def _repair_args(**overrides) -> Namespace:
         "doi": "",
         "pmid": "",
         "paper_type": "",
+        "journal": "",
         "author": "",
         "year": None,
         "no_api": False,
@@ -415,6 +416,40 @@ def test_repair_type_option_sets_paper_type_without_api(tmp_path: Path):
     data = json.loads((paper_d / "meta.json").read_text(encoding="utf-8"))
     assert data["paper_type"] == "journal-article"
     assert data["ids"]["pmid"] == "7328048"
+
+
+def test_repair_journal_option_wins_over_stored_and_api_names(tmp_path: Path, monkeypatch, no_other_apis):
+    paper_d = _write_thesis_filed_article(tmp_path / "papers")
+    monkeypatch.setattr(f"{API}.query_pubmed", lambda **kw: dict(KAMATH_RECORD) if kw.get("pmid") else {})
+    monkeypatch.setattr(
+        f"{API}.query_crossref",
+        lambda **kw: (
+            {"DOI": "10.1234/x", "title": [KAMATH_TITLE], "container-title": ["J. Anat."]} if kw.get("title") else {}
+        ),
+    )
+    cfg = SimpleNamespace(papers_dir=tmp_path / "papers", index_db=tmp_path / "index.db")
+
+    cli.cmd_repair(_repair_args(pmid="7328048", journal=" Journal of Anatomy and Physiology "), cfg)
+
+    data = json.loads((paper_d / "meta.json").read_text(encoding="utf-8"))
+    assert data["journal"] == "Journal of Anatomy and Physiology"
+    assert data["pages"] == "419-423"
+
+
+def test_repeated_repair_lists_each_api_source_once(tmp_path: Path, monkeypatch, no_other_apis):
+    paper_d = _write_thesis_filed_article(tmp_path / "papers")
+    monkeypatch.setattr(f"{API}.query_pubmed", lambda **kw: dict(KAMATH_RECORD) if kw.get("pmid") else {})
+    monkeypatch.setattr(
+        f"{API}.query_openalex",
+        lambda **kw: {"id": "https://openalex.org/W1", "title": KAMATH_TITLE} if kw.get("title") else {},
+    )
+    cfg = SimpleNamespace(papers_dir=tmp_path / "papers", index_db=tmp_path / "index.db")
+
+    cli.cmd_repair(_repair_args(pmid="7328048"), cfg)
+    cli.cmd_repair(_repair_args(pmid="7328048"), cfg)
+
+    data = json.loads((paper_d / "meta.json").read_text(encoding="utf-8"))
+    assert data["api_sources"] == ["pubmed", "openalex"]
 
 
 def test_audit_still_warns_about_journal_article_with_neither_doi_nor_pmid(tmp_path: Path):

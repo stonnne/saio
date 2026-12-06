@@ -278,6 +278,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Set the paper type explicitly (e.g. journal-article, review, thesis, book-chapter)",
     )
     p_repair.add_argument("--author", default="", help="First author's full name")
+    p_repair.add_argument(
+        "--journal",
+        default="",
+        help="Set the journal name explicitly (e.g. to match the spelling used by other entries of the same journal)",
+    )
     p_repair.add_argument("--year", type=int, default=None, help="Publication year")
     p_repair.add_argument("--no-api", action="store_true", help="Skip API lookup and use only provided data")
     p_repair.add_argument("--dry-run", action="store_true", help="Preview without modifying files")

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **PubMed identity for journal papers without a DOI**: Ingest now admits a DOI-less journal paper that has a PubMed record instead of parking it in the pending spool. The PMID comes from the Semantic Scholar or OpenAlex hit, or from a PubMed title search; `ids.pmid` and `ids.pmcid` are stored, volume, issue and pages are filled from PubMed, and duplicates are detected by PMID. `repair` gains `--pmid` and `--type`, and its output lists the resulting type, journal details and any directory rename. `audit` no longer reports a missing DOI for a paper that carries a PMID, and `show` prints the PMID.
+- **PubMed identity for journal papers without a DOI**: Ingest now admits a DOI-less journal paper that has a PubMed record instead of parking it in the pending spool. The PMID comes from the Semantic Scholar or OpenAlex hit, or from a PubMed title search; `ids.pmid` and `ids.pmcid` are stored, volume, issue and pages are filled from PubMed, and duplicates are detected by PMID. `repair` gains `--pmid`, `--type` and `--journal`, and its output lists the resulting type, journal details and any directory rename. `audit` no longer reports a missing DOI for a paper that carries a PMID, and `show` prints the PMID.
 
 ### Changed
 
@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Repeated `repair`**: Running `repair` again on a paper no longer lists the same API source twice in `api_sources`.
 - **OpenAlex title-search hits**: Title searches now request `ids` and `biblio`, so volume, issue and pages are filled for papers matched by title.
 - **Accent-insensitive author and metadata search**: Author lookup and WebUI text filters now match names such as `Jiménez` with `jimenez`, including composed/decomposed accents and common stroked Latin letters. Original metadata and displayed names are preserved, and existing indexes need no rebuild. Keyword searches in the WebUI retain these matches when journal filters are applied.
 - **Local artifact exclusions**: Excluded root-level runtime lock files, the Windows `nul` artifact, and `uv.lock` from Git.

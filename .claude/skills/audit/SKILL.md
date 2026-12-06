@@ -38,7 +38,7 @@ scholaraio repair "<paper-id>" --title "正确标题" [--author "一作"] [--yea
 scholaraio pipeline reindex
 ```
 
-没有 DOI 的期刊论文用 `--pmid <PMID>` 代替 `--doi`：写入 `ids.pmid`，卷期页取自 PubMed，类型改为 `journal-article`，标题与作者保持不变。类型记错的条目用 `--type <类型>` 直接指定。
+没有 DOI 的期刊论文用 `--pmid <PMID>` 代替 `--doi`：写入 `ids.pmid`，卷期页取自 PubMed，类型改为 `journal-article`，标题与作者保持不变。类型记错的条目用 `--type <类型>` 直接指定；同一期刊的写法不一致时用 `--journal <期刊名>` 统一。
 
 ## 检查规则
 
