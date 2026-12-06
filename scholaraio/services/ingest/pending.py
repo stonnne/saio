@@ -18,7 +18,7 @@ def move_to_pending(
     ctx: InboxCtx,
     *,
     issue: str = "no_doi",
-    message: str = "API 查询后仍无 DOI，需人工确认后补充 DOI 再入库",
+    message: str = "API 查询后仍无 DOI 或 PMID，需人工确认后补充 DOI 再入库",
     extra: dict | None = None,
 ) -> None:
     """将文件移入 pending 目录（每篇一个子目录）。

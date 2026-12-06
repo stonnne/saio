@@ -81,6 +81,8 @@ def _print_header(l1: dict) -> None:
     if l1.get("doi"):
         _ui(f"DOI      : {l1['doi']}")
     ids = l1.get("ids") or {}
+    if ids.get("pmid"):
+        _ui(f"PMID     : {ids['pmid']}")
     if ids.get("patent_publication_number"):
         _ui(f"Publication number   : {ids['patent_publication_number']}")
     if l1.get("paper_type"):

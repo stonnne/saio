@@ -40,8 +40,11 @@ class PaperMetadata:
         source_type: 来源类型（如 ``"web"``）。
         extracted_at: 外部内容抓取时间（ISO 8601 字符串）。
         arxiv_id: arXiv 标识符（如 ``2401.12345`` 或 ``hep-th/9901001``，不含版本后缀）。
-        extraction_method: 提取方式（``doi_lookup`` | ``arxiv_lookup`` | ``title_search`` |
-            ``title_search_relaxed`` | ``title_search_s2`` | ``local_only``）。
+        pmid: PubMed 标识符（纯数字）。没有 DOI 的期刊论文以它作为身份标识。
+        pmcid: PubMed Central 标识符（如 ``PMC1167613``）。
+        extraction_method: 提取方式（``doi_lookup`` | ``arxiv_lookup`` | ``pmid_lookup`` |
+            ``title_search`` | ``title_search_relaxed`` | ``title_search_s2`` |
+            ``title_search_pubmed`` | ``local_only``）。
     """
 
     id: str = ""  # UUID, assigned at ingest time
@@ -53,6 +56,8 @@ class PaperMetadata:
     doi: str = ""
     arxiv_id: str = ""  # arXiv identifier (e.g. 2401.12345, hep-th/9901001)
     publication_number: str = ""  # patent publication number (e.g. CN123456789A, US10123456B2)
+    pmid: str = ""  # PubMed identifier (digits only); identity for journal papers without a DOI
+    pmcid: str = ""  # PubMed Central identifier (e.g. PMC1167613)
     journal: str = ""
     abstract: str = ""
     paper_type: str = ""  # article, review, conference-paper, patent, etc.
@@ -150,6 +155,8 @@ S2_FIELDS = "title,abstract,citationCount,year,externalIds,authors,venue,publica
 
 OA_BASE = "https://api.openalex.org/works"
 
+PUBMED_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+
 TITLE_MATCH_THRESHOLD = 0.85
 RELAXED_THRESHOLD = 0.65
 
@@ -189,3 +196,30 @@ _retry = requests.adapters.HTTPAdapter(
 SESSION.mount("https://", _retry)
 SESSION.mount("http://", _retry)
 TIMEOUT = 10
+
+
+def normalize_pmid(value: object) -> str:
+    """Return a PubMed identifier as bare digits, or ``""`` when it is not one.
+
+    Accepts ``12345``, ``PMID: 12345`` and ``https://pubmed.ncbi.nlm.nih.gov/12345/``.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    text = re.sub(r"^https?://(?:www\.)?(?:pubmed\.ncbi\.nlm\.nih\.gov|ncbi\.nlm\.nih\.gov/pubmed)/", "", text)
+    text = re.sub(r"^pmid\s*:?\s*", "", text, flags=re.IGNORECASE).strip().strip("/")
+    return text if re.fullmatch(r"[1-9]\d{0,8}", text) else ""
+
+
+def normalize_pmcid(value: object) -> str:
+    """Return a PubMed Central identifier as ``PMC<digits>``, or ``""`` when it is not one.
+
+    Accepts ``PMC1167613``, ``1167613`` and PMC article URLs.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    match = re.search(r"(?:PMC|/articles/)(\d+)", text, flags=re.IGNORECASE)
+    if match:
+        return f"PMC{match.group(1)}"
+    return f"PMC{text}" if re.fullmatch(r"\d+", text) else ""

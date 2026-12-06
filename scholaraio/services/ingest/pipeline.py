@@ -72,6 +72,7 @@ _cleanup_assets = ingest_assets.cleanup_assets
 
 # Legacy private identifier helpers remain available for callers and tests.
 _collect_existing_ids = ingest_identifiers.collect_existing_ids
+_collect_existing_pmids = ingest_identifiers.collect_existing_pmids
 _collect_existing_dois = ingest_identifiers.collect_existing_dois
 _normalize_arxiv_id = ingest_identifiers.normalize_arxiv_id
 _parse_detect_json = ingest_detection.parse_detect_json

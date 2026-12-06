@@ -110,9 +110,10 @@ scholaraio proceedings apply-clean <proceeding_dir> <clean_plan.json>
 9. 无 DOI 论文的处理逻辑：
    - 来自 `data/spool/inbox-thesis/` → 直接标记为 thesis 并入库
    - 来自 `data/spool/inbox-doc/` → 标记为 document 类型，LLM 生成标题和摘要后入库
-   - 来自 `data/spool/inbox/` → LLM 分析判断是否 thesis
-     - 是 thesis → 标记并入库
-     - 不是 thesis → 转入 `data/spool/pending/` 待人工确认
+   - 来自 `data/spool/inbox/` → 先查 PubMed（用 S2/OpenAlex 给出的 PMID，否则按标题）
+     - PubMed 有记录 → 作为期刊论文入库：写入 `ids.pmid`，卷期页取自 PubMed，按 PMID 去重
+     - 没有 → LLM 分析判断是否 thesis：是则标记并入库，不是则转入 `data/spool/pending/` 待人工确认
+   - 不要为绕过 DOI 检查把期刊论文放进 `data/spool/inbox-thesis/`（类型会记成 thesis）；已经记错类型的条目用 `scholaraio repair "<paper-id>" --title "<标题>" --pmid <PMID>` 或 `--type <类型>` 改正
 
 10. 超长 PDF 会在 MinerU 转换前按需自动切分后合并：
    - 本地 MinerU 按 `chunk_page_limit`（默认 >100 页）

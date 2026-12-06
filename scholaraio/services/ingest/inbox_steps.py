@@ -379,8 +379,9 @@ def step_dedup(ctx: InboxCtx) -> StepResult:
     2. 有 DOI 时检查是否与已入库论文重复
     3. thesis inbox 标记直接放行
     4. patent inbox 标记 paper_type=patent，按公开号去重；无公开号转 pending
-    5. 无 DOI 时：检测是否为专利（文本中含公开号），是则按公开号去重并入库
-    6. 无 DOI 且非 thesis/patent/book 才转入 configured pending spool
+    5. 无 DOI 但 PubMed 有记录（PMID）：按 PMID 去重，作为期刊论文入库
+    6. 无 DOI 时：检测是否为专利（文本中含公开号），是则按公开号去重并入库
+    7. 无 DOI 且非 PubMed 记录/thesis/patent/book/arXiv 才转入 configured pending spool
 
     Args:
         ctx: Inbox 上下文，需要 ``ctx.meta`` 已设置。
@@ -467,6 +468,31 @@ def step_dedup(ctx: InboxCtx) -> StepResult:
         ctx.status = "duplicate"
         return StepResult.FAIL
     if not doi or not doi.strip():
+        # No DOI but a PubMed record: many older journal papers never had a DOI
+        # registered, and the PMID identifies them just as well.
+        from scholaraio.services.ingest_metadata import normalize_pmid
+
+        pmid = normalize_pmid(getattr(ctx.meta, "pmid", ""))
+        if pmid:
+            # Rare path, so the map is read when needed instead of being threaded
+            # through every inbox; a re-read also sees papers ingested earlier in this run.
+            collect_existing_pmids = _pipeline_attr("_collect_existing_pmids", identifiers.collect_existing_pmids)
+            existing_json = collect_existing_pmids(ctx.papers_dir).get(pmid)
+            if existing_json is not None:
+                _log_debug("duplicate PMID: %s -> %s", pmid, existing_json.parent.name)
+                move_to_pending(
+                    ctx,
+                    issue="duplicate",
+                    message="PubMed ID duplicates an ingested paper",
+                    extra={"duplicate_of": existing_json.parent.name, "pmid": pmid},
+                )
+                ctx.status = "duplicate"
+                return StepResult.FAIL
+            ctx.meta.pmid = pmid
+            if not ctx.meta.paper_type:
+                ctx.meta.paper_type = "journal-article"
+            _ui(f"PubMed record without DOI (PMID {pmid}); ingesting by PMID")
+            return StepResult.OK
         # No DOI -> check if patent (by publication number or detection)
         if detect_patent(ctx):
             ctx.meta.paper_type = "patent"
@@ -510,8 +536,8 @@ def step_dedup(ctx: InboxCtx) -> StepResult:
                 ctx.meta.paper_type = "preprint"
             _ui(f"Detected arXiv preprint ({ctx.meta.arxiv_id}); ingesting directly without DOI")
             return StepResult.OK
-        # Not thesis/book/patent/arXiv -> move to pending
-        _log_debug("no DOI and not thesis/book/patent/arXiv, moving to pending")
+        # Not PubMed/thesis/book/patent/arXiv -> move to pending
+        _log_debug("no DOI and not PubMed/thesis/book/patent/arXiv, moving to pending")
         move_to_pending(ctx)
         ctx.status = "needs_review"
         return StepResult.FAIL

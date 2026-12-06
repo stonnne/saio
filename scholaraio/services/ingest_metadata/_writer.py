@@ -77,6 +77,12 @@ def metadata_to_dict(meta: PaperMetadata) -> dict:
     if meta.arxiv_id:
         d["ids"]["arxiv"] = meta.arxiv_id
         d["ids"]["arxiv_url"] = f"https://arxiv.org/abs/{meta.arxiv_id}"
+    if meta.pmid:
+        d["ids"]["pmid"] = meta.pmid
+        d["ids"]["pmid_url"] = f"https://pubmed.ncbi.nlm.nih.gov/{meta.pmid}/"
+    if meta.pmcid:
+        d["ids"]["pmcid"] = meta.pmcid
+        d["ids"]["pmcid_url"] = f"https://pmc.ncbi.nlm.nih.gov/articles/{meta.pmcid}/"
     if meta.s2_paper_id:
         d["ids"]["semantic_scholar"] = meta.s2_paper_id
         d["ids"]["semantic_scholar_url"] = f"https://www.semanticscholar.org/paper/{meta.s2_paper_id}"
@@ -173,6 +179,8 @@ def refetch_metadata(json_path: Path, *, references_only: bool = False, db_path:
     meta.crossref_doi = ids.get("doi", "")
     meta.arxiv_id = ids.get("arxiv", "")
     meta.publication_number = ids.get("patent_publication_number", "")
+    meta.pmid = ids.get("pmid", "")
+    meta.pmcid = ids.get("pmcid", "")
 
     enrich_metadata(meta)
 

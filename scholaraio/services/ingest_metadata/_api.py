@@ -1,4 +1,4 @@
-"""API query functions (Crossref, Semantic Scholar, OpenAlex) and metadata enrichment."""
+"""API query functions (Crossref, Semantic Scholar, OpenAlex, PubMed) and metadata enrichment."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from ._extract import _extract_lastname
 from ._models import (
     CR_BASE,
     OA_BASE,
+    PUBMED_BASE,
     RELAXED_THRESHOLD,
     S2_BASE,
     S2_FIELDS,
@@ -24,6 +25,8 @@ from ._models import (
     TIMEOUT,
     TITLE_MATCH_THRESHOLD,
     PaperMetadata,
+    normalize_pmcid,
+    normalize_pmid,
 )
 
 _log = logging.getLogger(__name__)
@@ -159,7 +162,7 @@ def query_openalex(doi: str = "", title: str = "") -> dict:
         params = {
             "filter": f"title.search:{keywords}",
             "per_page": "3",
-            "select": "id,doi,title,publication_year,cited_by_count,authorships,primary_location,type,abstract_inverted_index",
+            "select": "id,doi,ids,title,publication_year,cited_by_count,authorships,primary_location,type,biblio,abstract_inverted_index",
         }
         url = f"{OA_BASE}?{urlencode(params)}"
     else:
@@ -241,6 +244,171 @@ def query_crossref(doi: str = "", title: str = "") -> dict:
 # ============================================================================
 #  Helpers
 # ============================================================================
+
+
+def _expand_page_range(pages: str) -> str:
+    """Expand PubMed's abbreviated page ranges (``431-9`` -> ``431-439``)."""
+    match = re.fullmatch(r"\s*(\d+)\s*[-\u2013]\s*(\d+)\s*", pages or "")
+    if not match:
+        return (pages or "").strip()
+    first, last = match.group(1), match.group(2)
+    if len(last) < len(first):
+        last = first[: len(first) - len(last)] + last
+    return first if last == first else f"{first}-{last}"
+
+
+def _pubmed_author_name(name: str) -> str:
+    """Turn PubMed's ``Moody DM`` into ``DM Moody`` so the surname comes last."""
+    parts = (name or "").strip().rsplit(" ", 1)
+    if len(parts) == 2 and re.fullmatch(r"[A-Z]{1,4}", parts[1]):
+        return f"{parts[1]} {parts[0]}"
+    return (name or "").strip()
+
+
+def _pubmed_summary_to_record(uid: str, item: dict) -> dict:
+    """Reduce one esummary document to the fields enrichment uses."""
+    article_ids = {
+        str(entry.get("idtype") or "").lower(): str(entry.get("value") or "").strip()
+        for entry in item.get("articleids") or []
+        if isinstance(entry, dict)
+    }
+    authors = [
+        str(author.get("name") or "").strip()
+        for author in item.get("authors") or []
+        if isinstance(author, dict) and (author.get("authtype") or "Author") == "Author"
+    ]
+    authors = [name for name in authors if name]
+    year_match = re.match(r"\s*(\d{4})", str(item.get("pubdate") or ""))
+    first_author = authors[0] if authors else str(item.get("sortfirstauthor") or "").strip()
+    return {
+        "pmid": normalize_pmid(uid),
+        "pmcid": normalize_pmcid(article_ids.get("pmc") or article_ids.get("pmcid") or ""),
+        "doi": article_ids.get("doi", ""),
+        "title": re.sub(r"\s+", " ", str(item.get("title") or "")).strip().rstrip("."),
+        "authors": [_pubmed_author_name(name) for name in authors],
+        "first_author_lastname": first_author.rsplit(" ", 1)[0] if " " in first_author else first_author,
+        "year": int(year_match.group(1)) if year_match else None,
+        "journal": str(item.get("fulljournalname") or item.get("source") or "").strip(),
+        "volume": str(item.get("volume") or "").strip(),
+        "issue": str(item.get("issue") or "").strip(),
+        "pages": _expand_page_range(str(item.get("pages") or "")),
+        "issn": str(item.get("issn") or item.get("essn") or "").strip(),
+        "pubtypes": [str(t) for t in item.get("pubtype") or []],
+    }
+
+
+def _pubmed_summaries(pmids: list[str]) -> list[dict]:
+    """Fetch esummary records for PMIDs, in the order given."""
+    params = {"db": "pubmed", "retmode": "json", "id": ",".join(pmids), "tool": "scholaraio"}
+    resp = _request_with_retry(f"{PUBMED_BASE}/esummary.fcgi?{urlencode(params)}")
+    if resp.status_code != 200:
+        return []
+    result = resp.json().get("result") or {}
+    records = []
+    for uid in result.get("uids") or []:
+        item = result.get(uid) or {}
+        if not isinstance(item, dict) or item.get("error"):
+            continue
+        records.append(_pubmed_summary_to_record(uid, item))
+    return records
+
+
+def query_pubmed(pmid: str = "", title: str = "") -> dict:
+    """查询 PubMed（NCBI E-utilities）。
+
+    很多早年的期刊论文（例如 2010 年以前的 AJNR、J Anat、J Nucl Med）没有登记 DOI，
+    PubMed 记录是它们唯一的权威题录来源。
+
+    Args:
+        pmid: PubMed 标识符（优先使用）。
+        title: 论文标题（PMID 为空时用于按题名检索）。
+
+    Returns:
+        归一化后的记录字典（``pmid``, ``pmcid``, ``doi``, ``title``, ``authors``,
+        ``first_author_lastname``, ``year``, ``journal``, ``volume``, ``issue``,
+        ``pages``, ``issn``, ``pubtypes``），未找到时返回空字典。
+    """
+    pmid = normalize_pmid(pmid)
+    try:
+        if pmid:
+            records = _pubmed_summaries([pmid])
+            return records[0] if records else {}
+        if not title:
+            return {}
+        phrase = re.sub(r"[^\w\s]", " ", title)
+        phrase = re.sub(r"\s+", " ", phrase).strip()
+        if not phrase:
+            return {}
+        params = {
+            "db": "pubmed",
+            "retmode": "json",
+            "retmax": "3",
+            "term": f"{phrase}[Title]",
+            "tool": "scholaraio",
+        }
+        resp = _request_with_retry(f"{PUBMED_BASE}/esearch.fcgi?{urlencode(params)}")
+        if resp.status_code != 200:
+            return {}
+        id_list = [normalize_pmid(i) for i in (resp.json().get("esearchresult") or {}).get("idlist") or []]
+        id_list = [i for i in id_list if i]
+        if not id_list:
+            return {}
+        for record in _pubmed_summaries(id_list):
+            if _fuzzy_title_match(title, record.get("title", "")) >= TITLE_MATCH_THRESHOLD:
+                return record
+        return {}
+    except (requests.RequestException, ValueError, KeyError, AttributeError) as e:
+        _log.warning("[PubMed] %s", e)
+        return {}
+
+
+def _pubmed_consistent_with_local(meta: PaperMetadata, pm_data: dict) -> bool:
+    """Reject a PubMed title-search hit when both first author and year clearly conflict."""
+    local_last = (meta.first_author_lastname or "").strip().lower()
+    candidate_last = str(pm_data.get("first_author_lastname") or "").strip().lower()
+    candidate_year = pm_data.get("year")
+    author_conflict = bool(local_last and candidate_last and local_last != candidate_last)
+    year_conflict = bool(meta.year and candidate_year and abs(int(meta.year) - int(candidate_year)) > 2)
+    return not (author_conflict and year_conflict)
+
+
+def _has_resolved_doi(meta: PaperMetadata, cr_data: dict, s2_data: dict, oa_data: dict) -> bool:
+    """Whether the local record or any API hit carries a registered (non-arXiv) DOI."""
+    candidates = [
+        meta.doi,
+        cr_data.get("DOI"),
+        (s2_data.get("externalIds") or {}).get("DOI"),
+        str(oa_data.get("doi") or "").replace("https://doi.org/", ""),
+    ]
+    return any(doi and not _is_arxiv_datacite_doi(doi) for doi in candidates)
+
+
+def _apply_pubmed_metadata(meta: PaperMetadata, pm_data: dict) -> None:
+    """Record PubMed identifiers and fill bibliographic fields the other sources left empty."""
+    if "pubmed" not in meta.api_sources:
+        meta.api_sources.append("pubmed")
+    if pm_data.get("pmid"):
+        meta.pmid = pm_data["pmid"]
+    if pm_data.get("pmcid"):
+        meta.pmcid = pm_data["pmcid"]
+    if not meta.doi and pm_data.get("doi"):
+        meta.doi = pm_data["doi"]
+    if not meta.title and pm_data.get("title"):
+        meta.title = pm_data["title"]
+    if not meta.authors and pm_data.get("authors"):
+        meta.authors = list(pm_data["authors"])
+        meta.first_author = meta.authors[0]
+        meta.first_author_lastname = pm_data.get("first_author_lastname") or _extract_lastname(meta.first_author)
+    if not meta.year and pm_data.get("year"):
+        meta.year = pm_data["year"]
+    for field_name in ("journal", "volume", "issue", "pages", "issn"):
+        if not getattr(meta, field_name) and pm_data.get(field_name):
+            setattr(meta, field_name, pm_data[field_name])
+    # PubMed indexes journals: a "Journal Article" record is one whatever the local guess was
+    # (e.g. an entry that had been filed as a thesis for want of a DOI).
+    pubtypes = {str(t).strip().lower() for t in pm_data.get("pubtypes") or []}
+    if "journal article" in pubtypes and (meta.paper_type or "").strip().lower() != "review":
+        meta.paper_type = "journal-article"
 
 
 def _fuzzy_title_match(a: str, b: str) -> float:
@@ -412,7 +580,7 @@ def _query_oa_relaxed(title: str) -> dict:
     params = {
         "filter": f"title.search:{keywords}",
         "per_page": "5",
-        "select": "id,doi,title,publication_year,cited_by_count,authorships,primary_location,type,abstract_inverted_index",
+        "select": "id,doi,ids,title,publication_year,cited_by_count,authorships,primary_location,type,biblio,abstract_inverted_index",
     }
     url = f"{OA_BASE}?{urlencode(params)}"
     api_key = _oa_api_key()
@@ -486,13 +654,16 @@ def enrich_metadata(meta: PaperMetadata) -> PaperMetadata:
     """通过 API 查询补全和覆盖元数据。
 
     查询策略（多层降级）:
+      0. **Tier 0** — 已知 PMID 且无 DOI 时按 PMID 查 PubMed（若记录带 DOI 则转入 Tier 1）
       1. **Tier 1** — DOI 直查（三个 API 并行，无限流）
       2. **Tier 2** — Crossref + OA 标题搜索（严格匹配 ≥0.85）
       3. **Tier 3** — Crossref + OA 放宽搜索（匹配 ≥0.65）
       4. **Tier 4** — S2 标题搜索（最后手段，可能被限流）
-      5. **Tier 5** — 本地数据（无 API 结果可用）
+      5. **Tier 4.5** — 仍无 DOI 时查 PubMed（用 S2/OA 给出的 PMID，否则按标题），
+         为没有登记 DOI 的期刊论文取得 PMID 与卷期页
+      6. **Tier 5** — 本地数据（无 API 结果可用）
 
-    合并优先级: Crossref > Semantic Scholar > OpenAlex > 正则提取。
+    合并优先级: Crossref > Semantic Scholar > PubMed > OpenAlex > 正则提取。
 
     Args:
         meta: 已提取的元数据（至少需要 ``title`` 或 ``doi``）。
@@ -513,6 +684,24 @@ def enrich_metadata(meta: PaperMetadata) -> PaperMetadata:
 
     if meta.arxiv_id and _is_arxiv_datacite_doi(meta.doi):
         meta.doi = ""
+
+    pm_data: dict = {}
+    pm_by_id = False
+    meta.pmid = normalize_pmid(meta.pmid)
+    meta.pmcid = normalize_pmcid(meta.pmcid)
+
+    # ---- Tier 0: PMID lookup (a known PMID identifies the record when there is no DOI) ----
+    if meta.pmid and not meta.doi:
+        pm_data = query_pubmed(pmid=meta.pmid)
+        pm_title = pm_data.get("title", "")
+        if pm_data and meta.title and pm_title and _fuzzy_title_match(meta.title, pm_title) < RELAXED_THRESHOLD:
+            _log.warning("PMID %s belongs to a different title (%r), discarding it", meta.pmid, pm_title[:80])
+            pm_data = {}
+            meta.pmid = ""
+        elif pm_data:
+            pm_by_id = True
+            if pm_data.get("doi"):
+                meta.doi = pm_data["doi"]
 
     # ---- Tier 1: DOI lookup (all three, DOI queries are not rate-limited) ----
     if meta.doi:
@@ -610,11 +799,40 @@ def enrich_metadata(meta: PaperMetadata) -> PaperMetadata:
             else:
                 meta.extraction_method = "title_search_s2"
 
+    # ---- Tier 4.5: PubMed, for journal papers that have no registered DOI ----
+    if not pm_data and not meta.arxiv_id and not _has_resolved_doi(meta, cr_data, s2_data, oa_data):
+        known_pmid = (
+            meta.pmid
+            or normalize_pmid((s2_data.get("externalIds") or {}).get("PubMed"))
+            or normalize_pmid((oa_data.get("ids") or {}).get("pmid"))
+        )
+        if known_pmid:
+            candidate = query_pubmed(pmid=known_pmid)
+            pm_title = candidate.get("title", "")
+            if candidate and not (
+                meta.title and pm_title and _fuzzy_title_match(meta.title, pm_title) < RELAXED_THRESHOLD
+            ):
+                pm_data = candidate
+        elif meta.title:
+            _log.debug("No DOI from any source, trying PubMed title search")
+            candidate = query_pubmed(title=meta.title)
+            if candidate and _pubmed_consistent_with_local(meta, candidate):
+                pm_data = candidate
+                if not cr_data and not s2_data and not oa_data:
+                    meta.extraction_method = "title_search_pubmed"
+    if pm_by_id and meta.extraction_method != "doi_lookup":
+        # The PMID settled which paper this is and its PubMed title agreed with the local
+        # one, so later title-search hits (S2/OpenAlex) only fill gaps: they do not
+        # replace the local title or authors, which would also rename the paper directory.
+        meta.extraction_method = "pmid_lookup"
+    else:
+        pm_by_id = False
+
     # ---- Tier 5: local_only ----
     if arxiv_metadata_applied and "arxiv" not in meta.api_sources:
         meta.api_sources.append("arxiv")
 
-    if not cr_data and not s2_data and not oa_data and not arxiv_metadata_applied:
+    if not cr_data and not s2_data and not oa_data and not arxiv_metadata_applied and not pm_data:
         meta.extraction_method = meta.extraction_method or "local_only"
         return meta
 
@@ -682,15 +900,19 @@ def enrich_metadata(meta: PaperMetadata) -> PaperMetadata:
             meta.doi = ext_ids["DOI"]
         if not meta.arxiv_id and ext_ids.get("ArXiv"):
             meta.arxiv_id = ext_ids["ArXiv"]
+        if not meta.pmid:
+            meta.pmid = normalize_pmid(ext_ids.get("PubMed"))
+        if not meta.pmcid:
+            meta.pmcid = normalize_pmcid(ext_ids.get("PubMedCentral"))
         # Title: override only if Crossref didn't provide one
-        if not cr_data and not arxiv_metadata_applied and s2_data.get("title"):
+        if not cr_data and not arxiv_metadata_applied and s2_data.get("title") and not (pm_by_id and meta.title):
             meta.title = s2_data["title"]
         if not meta.year and s2_data.get("year"):
             meta.year = s2_data["year"]
         if not meta.journal and s2_data.get("venue"):
             meta.journal = s2_data["venue"]
         # Authors: override only if Crossref didn't provide them
-        if not cr_data and not arxiv_metadata_applied and s2_data.get("authors"):
+        if not cr_data and not arxiv_metadata_applied and s2_data.get("authors") and not (pm_by_id and meta.authors):
             meta.authors = [a.get("name", "") for a in s2_data["authors"]]
             if meta.authors:
                 meta.first_author = meta.authors[0]
@@ -713,22 +935,31 @@ def enrich_metadata(meta: PaperMetadata) -> PaperMetadata:
     if ref_dois:
         meta.references = ref_dois
 
+    # ---- 3.5 PubMed (identity and volume/issue/pages for papers without a DOI) ----
+    if pm_data:
+        _apply_pubmed_metadata(meta, pm_data)
+
     # ---- 4. OpenAlex (fallback for everything) ----
     if oa_data:
         meta.api_sources.append("openalex")
         meta.citation_count_openalex = oa_data.get("cited_by_count")
         meta.openalex_id = oa_data.get("id", "")
+        oa_ids = oa_data.get("ids") or {}
+        if not meta.pmid:
+            meta.pmid = normalize_pmid(oa_ids.get("pmid"))
+        if not meta.pmcid:
+            meta.pmcid = normalize_pmcid(oa_ids.get("pmcid"))
         if not meta.doi and oa_data.get("doi"):
             oa_doi = oa_data["doi"].replace("https://doi.org/", "")
             if not _is_arxiv_datacite_doi(oa_doi):
                 meta.doi = oa_doi
         # Title: override only if neither Crossref nor S2 provided one
-        if not cr_data and not s2_data and oa_data.get("title"):
+        if not cr_data and not s2_data and oa_data.get("title") and not (pm_by_id and meta.title):
             meta.title = oa_data["title"]
         if not meta.year and oa_data.get("publication_year"):
             meta.year = oa_data["publication_year"]
         # Authors: override only if neither Crossref nor S2 provided them
-        if not cr_data and not s2_data and oa_data.get("authorships"):
+        if not cr_data and not s2_data and oa_data.get("authorships") and not (pm_by_id and meta.authors):
             meta.authors = [a.get("author", {}).get("display_name", "") for a in oa_data["authorships"]]
             if meta.authors:
                 meta.first_author = meta.authors[0]

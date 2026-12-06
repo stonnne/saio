@@ -44,6 +44,26 @@ def collect_existing_ids(papers_dir: Path) -> tuple[dict[str, Path], dict[str, P
     return dois, pub_nums, arxiv_ids
 
 
+def collect_existing_pmids(papers_dir: Path) -> dict[str, Path]:
+    """Collect PubMed identifiers of ingested papers for dedup (PMID -> json_path)."""
+    from scholaraio.services.ingest_metadata import normalize_pmid
+    from scholaraio.stores.papers import iter_paper_dirs
+
+    pmids: dict[str, Path] = {}
+    if not papers_dir.exists():
+        return pmids
+    for pdir in iter_paper_dirs(papers_dir):
+        json_path = pdir / "meta.json"
+        try:
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+            pmid = normalize_pmid((data.get("ids") or {}).get("pmid", ""))
+            if pmid:
+                pmids[pmid] = json_path
+        except Exception as e:
+            _log.debug("failed to read %s: %s", json_path.name, e)
+    return pmids
+
+
 def collect_existing_dois(papers_dir: Path) -> dict[str, Path]:
     """Backward-compatible wrapper returning only DOIs."""
     dois, _, _ = collect_existing_ids(papers_dir)

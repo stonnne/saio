@@ -97,6 +97,8 @@ def cmd_repair(args: argparse.Namespace, cfg) -> None:
             doi=_coerce_str(existing_data.get("doi")),
             arxiv_id=_coerce_str(ids.get("arxiv")),
             publication_number=_coerce_str(ids.get("patent_publication_number")),
+            pmid=_coerce_str(ids.get("pmid")),
+            pmcid=_coerce_str(ids.get("pmcid")),
             journal=_coerce_str(existing_data.get("journal")),
             abstract=_coerce_str(existing_data.get("abstract")),
             paper_type=_coerce_str(existing_data.get("paper_type")),
@@ -171,6 +173,21 @@ def cmd_repair(args: argparse.Namespace, cfg) -> None:
     if args.doi:
         meta.doi = args.doi
         meta.crossref_doi = args.doi
+    cli_pmid = ""
+    if getattr(args, "pmid", ""):
+        from scholaraio.services.ingest_metadata import normalize_pmid
+
+        cli_pmid = normalize_pmid(args.pmid)
+        if not cli_pmid:
+            _log_error("Not a PubMed ID: %s", args.pmid)
+            sys.exit(1)
+        meta.pmid = cli_pmid
+    cli_type = ""
+    if getattr(args, "paper_type", ""):
+        from scholaraio.stores.papers import normalize_paper_type
+
+        cli_type = normalize_paper_type(args.paper_type)
+        meta.paper_type = cli_type
     if args.year is not None:
         meta.year = args.year
     meta.source_file = meta.source_file or md_path.name
@@ -182,6 +199,8 @@ def cmd_repair(args: argparse.Namespace, cfg) -> None:
     _ui(f"Repair paper: {paper_id}")
     _ui(f"  Title: {meta.title}")
     _ui(f"  Author: {meta.first_author or '?'} | Year: {meta.year or '?'} | DOI: {meta.doi or 'none'}")
+    if meta.pmid:
+        _ui(f"  PMID: {meta.pmid}")
 
     # API enrichment
     if not args.no_api:
@@ -198,12 +217,19 @@ def cmd_repair(args: argparse.Namespace, cfg) -> None:
         pre_enrich_s2_id = meta.s2_paper_id
         pre_enrich_oa_id = meta.openalex_id
         pre_enrich_pub_number = meta.publication_number
+        pre_enrich_pmid = meta.pmid
+        pre_enrich_pmcid = meta.pmcid
         pre_enrich_citation_crossref = meta.citation_count_crossref
         pre_enrich_citation_s2 = meta.citation_count_s2
         pre_enrich_citation_openalex = meta.citation_count_openalex
         pre_enrich_api_sources = list(meta.api_sources)
 
         meta = enrich_metadata(meta)
+
+        if cli_pmid and meta.pmid != cli_pmid:
+            # enrich_metadata drops a PMID whose PubMed title does not match --title.
+            _log_error("PMID %s was rejected: its PubMed record has a different title", cli_pmid)
+            sys.exit(1)
 
         if cli_author and not meta.authors:
             meta.authors = [cli_author]
@@ -227,6 +253,8 @@ def cmd_repair(args: argparse.Namespace, cfg) -> None:
             meta.s2_paper_id = meta.s2_paper_id or pre_enrich_s2_id
             meta.openalex_id = meta.openalex_id or pre_enrich_oa_id
             meta.publication_number = meta.publication_number or pre_enrich_pub_number
+            meta.pmid = meta.pmid or pre_enrich_pmid
+            meta.pmcid = meta.pmcid or pre_enrich_pmcid
             if meta.citation_count_crossref is None:
                 meta.citation_count_crossref = pre_enrich_citation_crossref
             if meta.citation_count_s2 is None:
@@ -238,10 +266,29 @@ def cmd_repair(args: argparse.Namespace, cfg) -> None:
         meta.extraction_method = "manual_fix"
         _log_debug("skipping API query (--no-api)")
 
+    if cli_type:
+        # An explicit --type is the user's call and wins over what the APIs report.
+        meta.paper_type = cli_type
+
     _ui(f"  Result: {meta.first_author_lastname} ({meta.year}) {meta.title[:60]}")
     if meta.doi:
         _ui(f"  DOI: {meta.doi}")
+    if meta.pmid:
+        _ui(f"  PMID: {meta.pmid}")
+    if meta.paper_type:
+        _ui(f"  Type: {meta.paper_type}")
+    biblio = " | ".join(
+        f"{label} {value}"
+        for label, value in (("vol.", meta.volume), ("no.", meta.issue), ("pp.", meta.pages))
+        if value
+    )
+    if meta.journal or biblio:
+        _ui(f"  Journal: {meta.journal or '?'}" + (f" | {biblio}" if biblio else ""))
     _ui(f"  Method: {meta.extraction_method}")
+
+    new_stem = generate_new_stem(meta)
+    if new_stem != paper_id:
+        _ui(f"  Directory: {paper_id} -> {new_stem}")
 
     if args.dry_run:
         _ui("  [dry-run] No files were written")
@@ -253,7 +300,6 @@ def cmd_repair(args: argparse.Namespace, cfg) -> None:
     write_meta(json_path.parent, new_data)
     _ui(f"  Wrote: {json_path.name}")
 
-    new_stem = generate_new_stem(meta)
     rename_files(md_path, json_path, new_stem, dry_run=False, db_path=cfg.index_db)
 
     _log_debug("done. consider running pipeline reindex")

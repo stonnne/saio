@@ -266,6 +266,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_repair.add_argument("paper_id", help="Paper ID (directory name / UUID / DOI)")
     p_repair.add_argument("--title", required=True, help="Correct paper title")
     p_repair.add_argument("--doi", default="", help="Known DOI to speed up API lookup")
+    p_repair.add_argument(
+        "--pmid",
+        default="",
+        help="Known PubMed ID; identifies a journal paper that has no DOI and fills volume/issue/pages from PubMed",
+    )
+    p_repair.add_argument(
+        "--type",
+        dest="paper_type",
+        default="",
+        help="Set the paper type explicitly (e.g. journal-article, review, thesis, book-chapter)",
+    )
     p_repair.add_argument("--author", default="", help="First author's full name")
     p_repair.add_argument("--year", type=int, default=None, help="Publication year")
     p_repair.add_argument("--no-api", action="store_true", help="Skip API lookup and use only provided data")

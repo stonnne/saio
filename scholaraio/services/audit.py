@@ -222,7 +222,9 @@ def _check_missing(issues: list[Issue], pid: str, data: dict, *, has_md: bool) -
     from scholaraio.services.ingest_metadata._doc_extract import DOCUMENT_TYPES
 
     paper_type = normalize_paper_type(data.get("paper_type"), data.get("journal"), data.get("doi"))
-    if not data.get("doi") and (not paper_type or paper_type in _DOI_EXPECTED_TYPES):
+    # A PubMed ID identifies a journal paper that never had a DOI registered.
+    has_pmid = bool(str((data.get("ids") or {}).get("pmid") or "").strip())
+    if not data.get("doi") and not has_pmid and (not paper_type or paper_type in _DOI_EXPECTED_TYPES):
         issues.append(Issue(pid, "warning", "missing_doi", "Missing DOI"))
     if (
         has_md

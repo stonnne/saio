@@ -9,7 +9,7 @@ metadata — 论文元数据提取、API 查询、JSON 输出与文件重命名
 子模块:
     _models   — PaperMetadata dataclass + 常量 + HTTP session
     _extract  — markdown 正则解析（title/authors/doi/year/journal）
-    _api      — API 查询（Crossref/S2/OA）+ enrich_metadata
+    _api      — API 查询（Crossref/S2/OA/PubMed）+ enrich_metadata
     _abstract — abstract 提取（regex/LLM/DOI fetch/backfill）
     _writer   — JSON 序列化 + 文件重命名
     _cli      — 独立 CLI 命令
@@ -31,6 +31,7 @@ from ._api import (  # noqa: F401
     enrich_metadata,
     query_crossref,
     query_openalex,
+    query_pubmed,
     query_semantic_scholar,
 )
 from ._cli import main  # noqa: F401
@@ -49,7 +50,7 @@ from ._extract import (  # noqa: F401
     _split_authors,
     extract_metadata_from_markdown,
 )
-from ._models import PaperMetadata, configure_s2_session  # noqa: F401
+from ._models import PaperMetadata, configure_s2_session, normalize_pmcid, normalize_pmid  # noqa: F401
 from ._writer import (  # noqa: F401
     _clean_title_for_filename,
     _sanitize_for_filename,

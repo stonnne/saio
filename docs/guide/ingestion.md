@@ -72,7 +72,9 @@ Already have Markdown? Place `.md` files directly in the inbox — PDF parsing i
 
 ## Pending Papers
 
-Papers without DOI (that aren't theses) go to the configured pending spool (fresh default: `data/spool/pending/`) for manual review. Add a DOI and re-run the pipeline to complete ingestion.
+A journal paper that has no DOI but is indexed in PubMed is ingested as a journal article. Many older volumes never had DOIs registered; the pipeline finds the PubMed record (through the PMID that Semantic Scholar or OpenAlex report, otherwise by title), stores `ids.pmid` and `ids.pmcid`, fills volume, issue and pages from PubMed, and deduplicates on the PMID.
+
+Other papers without a DOI (not PubMed records, theses, books, patents or arXiv preprints) go to the configured pending spool (fresh default: `data/spool/pending/`) for manual review. Add a DOI and re-run the pipeline to complete ingestion. Do not route a journal paper through `inbox-thesis/` to get it past the DOI check: it would be stored as a thesis. An entry filed under the wrong type can be corrected with `scholaraio repair <paper-id> --title "<title>" --pmid <PMID>` or `--type <paper-type>`.
 
 ## External Import
 

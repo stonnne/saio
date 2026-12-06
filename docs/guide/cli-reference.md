@@ -175,7 +175,8 @@ scholaraio proceedings
 scholaraio citation-check
 ```
 
-- `audit` checks missing metadata, duplicate DOIs, filename issues, and title/content mismatches.
+- `audit` checks missing metadata, duplicate DOIs, filename issues, and title/content mismatches. A journal paper identified by a PubMed ID (`ids.pmid`) is not reported for a missing DOI.
+- `repair <paper-id> --title <title>` rewrites a paper's metadata without parsing Markdown. `--doi` or `--pmid` gives the identifier to look up; `--pmid` is for journal papers that have no DOI: it records `ids.pmid`, fills volume, issue and pages from PubMed, sets the type to `journal-article`, and keeps the given title and existing authors, so the paper directory keeps its name. A PMID whose PubMed title does not match `--title` is refused. `--type` sets the paper type explicitly and wins over what the APIs report. `--dry-run` prints the result, including any directory rename, without writing.
 - `audit` uses paper-type-aware skips so documents, patents, dissertations, and similar front matter do not create spurious `title_mismatch` warnings.
 - `audit` reports `noncanonical_paper_type` when a stored type differs from the value used by search and library views. Metadata writes normalize aliases such as `jour` to `journal-article` and `monograph` to `book`. Missing types with both a journal and DOI default to `journal-article`; selected review venues infer `review` for missing or generic article types. Venue inference is a heuristic, and explicit specialized types such as `editorial` or `correction` are preserved. Existing records are not rewritten by an audit or search.
 - `setup` is the environment check and setup wizard entrypoint.
